@@ -1,3 +1,4 @@
 streamlit>=1.40
 pandas
 tzdata
+supabase>=2.32,<3
