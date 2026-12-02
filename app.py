@@ -1,16 +1,16 @@
 
 import streamlit as st
+import pandas as pd
 import calendar
 import uuid
 import html
-import json
-import pandas as pd
 
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
+from supabase import create_client
 
 # ================================================
-# 1. WEBSITE CONFIGURATION
+# BLOOM PLANNER — VERSION 3.0
 # ================================================
 
 st.set_page_config(
@@ -32,18 +32,114 @@ CATEGORIES = {
     "Wellness": "#F8E0D0"
 }
 
-ICONS = {
-    "School": "📚",
-    "Work": "💼",
-    "Sorority & Organizations": "🎀",
-    "Personal": "♡",
-    "Wellness": "🌿"
-}
-
 PRIORITIES = ["Low", "Medium", "High", "Urgent"]
 
+TYPES = [
+    "Task", "Assignment", "Exam", "Class",
+    "Meeting", "Work shift", "Appointment",
+    "Event", "Workout"
+]
+
+REPEATS = ["None", "Daily", "Weekly", "Monthly"]
+
 # ================================================
-# 2. WEBSITE DESIGN
+# DATABASE CONNECTION
+# ================================================
+
+try:
+    db = create_client(
+        st.secrets["supabase"]["url"],
+        st.secrets["supabase"]["key"]
+    )
+except Exception:
+    st.error(
+        "Unable to initialize Supabase. "
+        "Check your Streamlit Secrets."
+    )
+    st.stop()
+
+
+def load_tasks():
+
+    records = []
+    offset = 0
+
+    while True:
+
+        response = (
+            db.table("planner_tasks")
+            .select("*")
+            .order("id")
+            .range(offset, offset + 499)
+            .execute()
+        )
+
+        batch = response.data or []
+        records.extend(batch)
+
+        if len(batch) < 500:
+            break
+
+        offset += 500
+
+    return sorted(
+        records,
+        key=lambda t: (
+            t["date"],
+            t.get("start_time") or ""
+        )
+    )
+
+
+def load_name():
+
+    response = (
+        db.table("planner_settings")
+        .select("planner_name")
+        .eq("id", 1)
+        .execute()
+    )
+
+    if response.data:
+        return response.data[0]["planner_name"]
+
+    return "Lovely"
+
+
+def save_name(name):
+
+    db.table("planner_settings").upsert({
+        "id": 1,
+        "planner_name": name,
+        "updated_at": datetime.now(
+            ZoneInfo("UTC")
+        ).isoformat()
+    }).execute()
+
+
+def save_tasks(records):
+
+    db.table("planner_tasks").upsert(
+        records
+    ).execute()
+
+
+def remove_task(task_id):
+
+    db.table("planner_tasks").delete().eq(
+        "id", task_id
+    ).execute()
+
+
+def toggle_task(task):
+
+    db.table("planner_tasks").update({
+        "completed": not task["completed"]
+    }).eq("id", task["id"]).execute()
+
+
+# ================================================
+# WEBSITE DESIGN
 # ================================================
 
 st.markdown("""
@@ -52,7 +148,7 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&display=swap');
 
 .stApp {
-    background-color: #FFF9F3;
+    background: #FFF9F3;
     color: #56464D;
 }
 
@@ -66,101 +162,59 @@ h1, h2, h3 {
 }
 
 h1 {
-    font-size: 38px !important;
+    font-size: 36px !important;
 }
 
 h2 {
-    font-size: 28px !important;
+    font-size: 27px !important;
 }
 
 h3 {
-    font-size: 22px !important;
+    font-size: 21px !important;
+}
+
+[data-testid="stHeader"] {
+    background: #FFF9F3;
+}
+
+.block-container {
+    padding-top: 5rem;
+    padding-bottom: 3rem;
+    max-width: 1450px;
 }
 
 [data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #F4DCE4, #FAEEF2);
+    background: linear-gradient(
+        180deg, #F4DCE4, #FAEEF2
+    );
     border-right: 1px solid #EBD8DF;
-    min-width: 250px;
 }
 
 [data-testid="stSidebar"] label {
     color: #654F58 !important;
 }
 
-[data-testid="stHeader"] {
-    background-color: #FFF9F3;
-}
-
-.block-container {
-    padding-top: 2rem;
-    padding-bottom: 3rem;
-    max-width: 1450px;
-}
-
-.stButton > button,
-.stDownloadButton > button,
-[data-testid="stFormSubmitButton"] button {
-    background-color: #F0D6E0;
-    color: #654550;
-    border: 1px solid #E5C5D2;
-    border-radius: 12px;
+.brand {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 25px;
     font-weight: 600;
-    min-height: 42px;
-}
-
-.stButton > button:hover {
-    background-color: #E7BDCD;
-    color: #51343E;
-    border-color: #D5A5B7;
-}
-
-[data-testid="stMetric"] {
-    background-color: #FFFFFF;
-    border: 1px solid #EEE3DE;
-    padding: 16px;
-    border-radius: 20px;
-    box-shadow: 0 5px 18px rgba(91,61,72,0.04);
-}
-
-[data-testid="stMetricValue"] {
     color: #77545E;
-    font-size: 36px;
+    padding-top: 12px;
 }
 
-[data-testid="stMetricLabel"],
-[data-testid="stMetricLabel"] p {
-    font-size: 13px !important;
-    white-space: normal !important;
-    overflow-wrap: break-word;
-}
-
-[data-testid="stForm"] {
-    background-color: #FFFFFF;
-    border: 1px solid #EDDFE3;
-    border-radius: 20px;
-    padding: 24px;
-}
-
-[data-testid="stVerticalBlockBorderWrapper"] {
-    border-radius: 18px;
-}
-
-.hero-card {
+.hero {
     background: linear-gradient(
-        120deg,
-        #F4DCE4,
-        #FAECE6,
-        #E5EDD9
+        120deg, #F4DCE4, #FAECE6, #E5EDD9
     );
     border-radius: 24px;
-    padding: 32px;
+    padding: 30px;
     margin-bottom: 20px;
     border: 1px solid #EDDFE3;
 }
 
 .hero-title {
     font-family: 'Playfair Display', Georgia, serif;
-    font-size: 36px;
+    font-size: 37px;
     color: #77545E;
     font-weight: 600;
 }
@@ -174,9 +228,58 @@ h3 {
 .eyebrow {
     color: #947782;
     font-size: 11px;
-    font-weight: 700;
     letter-spacing: 2px;
-    margin-bottom: 12px;
+    font-weight: 600;
+    margin-bottom: 10px;
+}
+
+.stat-card {
+    border-radius: 20px;
+    padding: 20px;
+    color: #77545E;
+    min-height: 110px;
+    border: 1px solid rgba(119,84,94,0.08);
+}
+
+.stat-label {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.stat-value {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 36px;
+    margin-top: 8px;
+}
+
+.stButton > button,
+.stDownloadButton > button,
+[data-testid="stFormSubmitButton"] button {
+    background: #F0D6E0;
+    color: #654550;
+    border: 1px solid #E5C5D2;
+    border-radius: 12px;
+    font-weight: 600;
+    min-height: 42px;
+}
+
+.stButton > button:hover {
+    background: #E7BDCD;
+    color: #51343E;
+}
+
+[data-testid="stForm"] {
+    background: #FFFFFF;
+    border-radius: 20px;
+    padding: 22px;
+    border: 1px solid #EDDFE3;
+}
+
+[data-testid="stMetric"] {
+    background: #FFFFFF;
+    border-radius: 18px;
+    padding: 16px;
+    border: 1px solid #EDDFE3;
 }
 
 .task-title {
@@ -186,47 +289,46 @@ h3 {
     overflow-wrap: anywhere;
 }
 
-.task-description {
+.task-detail {
     font-size: 13px;
     color: #85737A;
-    margin-top: 8px;
+    margin-top: 7px;
     overflow-wrap: anywhere;
 }
 
-.category-pill {
+.pill {
     display: inline-block;
-    padding: 5px 12px;
+    padding: 5px 11px;
     border-radius: 20px;
     font-size: 12px;
     color: #56464D;
-    margin: 8px 4px 3px 0;
+    margin: 8px 5px 3px 0;
 }
 
-.quote-card {
-    background-color: #F7E9EF;
+.quote {
+    background: #F7E9EF;
     border-radius: 18px;
     padding: 22px;
     color: #896675;
     font-family: 'Playfair Display', Georgia, serif;
     font-style: italic;
     text-align: center;
-    margin-top: 20px;
-}
-
-.calendar-heading {
-    font-family: 'Playfair Display', Georgia, serif;
-    font-size: 25px;
-    color: #77545E;
-    text-align: center;
 }
 
 .event-tag {
+    padding: 5px 7px;
     border-radius: 6px;
-    padding: 4px 6px;
     margin: 3px 0;
     font-size: 11px;
     color: #56464D;
     overflow-wrap: anywhere;
+}
+
+.empty-card {
+    background: #F7ECEF;
+    padding: 20px;
+    border-radius: 15px;
+    color: #896675;
 }
 
 .footer {
@@ -239,91 +341,92 @@ h3 {
 </style>
 """, unsafe_allow_html=True)
 
-# ================================================
-# 3. SESSION DATA
-# ================================================
 
-defaults = {
-    "tasks": [],
-    "planner_name": "Lovely",
-    "calendar_month": today.month,
-    "calendar_year": today.year,
-    "selected_date": today,
-    "editing_id": None,
-    "show_editor": False,
-    "form_version": 0,
-    "courses": []
-}
+def render(content):
 
-for key, value in defaults.items():
-    if key not in st.session_state:
-        st.session_state[key] = value
-
-# ================================================
-# 4. HELPER FUNCTIONS
-# ================================================
-
-def render_html(content):
     st.markdown(
         content.strip(),
         unsafe_allow_html=True
     )
 
 
-def get_tasks():
-    return sorted(
-        st.session_state.tasks,
-        key=lambda task: (
-            task["date"],
-            task["start"]
-        )
+def stat_card(label, value, color):
+
+    render(
+        f'<div class="stat-card" '
+        f'style="background:{color}">'
+        f'<div class="stat-label">{label}</div>'
+        f'<div class="stat-value">{value}</div>'
+        f'</div>'
     )
 
 
-def find_task(task_id):
-    return next(
-        (
-            task for task in st.session_state.tasks
-            if task["id"] == task_id
-        ),
-        None
+# ================================================
+# LOAD SAVED INFORMATION
+# ================================================
+
+try:
+    tasks = load_tasks()
+    planner_name = load_name()
+
+except Exception:
+
+    st.error(
+        "Bloom Planner could not read your database. "
+        "Check your Supabase project, API key, "
+        "table names and Streamlit Secrets."
     )
 
-
-def format_time(value):
-    return time.fromisoformat(value).strftime(
-        "%I:%M %p"
-    ).lstrip("0")
+    st.stop()
 
 
-def open_editor(task_id=None):
+# ================================================
+# SESSION SETTINGS
+# ================================================
+
+defaults = {
+    "selected_date": today,
+    "month": today.month,
+    "year": today.year,
+    "editor_open": False,
+    "editing_id": None,
+    "form_version": 0,
+    "default_category": "School",
+    "message": ""
+}
+
+for key, value in defaults.items():
+
+    if key not in st.session_state:
+
+        st.session_state[key] = value
+
+
+def open_editor(
+    task_id=None,
+    category="School",
+    selected_day=None
+):
+
+    st.session_state.editor_open = True
     st.session_state.editing_id = task_id
-    st.session_state.show_editor = True
+    st.session_state.default_category = category
     st.session_state.form_version += 1
+
+    if selected_day is not None:
+        st.session_state.selected_date = selected_day
 
 
 def close_editor():
-    st.session_state.show_editor = False
+
+    st.session_state.editor_open = False
     st.session_state.editing_id = None
 
 
-def complete_task(task_id):
-    task = find_task(task_id)
-
-    if task:
-        task["completed"] = not task["completed"]
-
-
-def delete_task(task_id):
-    st.session_state.tasks = [
-        task for task in st.session_state.tasks
-        if task["id"] != task_id
-    ]
-
-
 def change_month(amount):
-    month = st.session_state.calendar_month + amount
-    year = st.session_state.calendar_year
+
+    month = st.session_state.month + amount
+    year = st.session_state.year
 
     if month > 12:
         month = 1
@@ -333,133 +436,56 @@ def change_month(amount):
         month = 12
         year -= 1
 
-    st.session_state.calendar_month = month
-    st.session_state.calendar_year = year
+    st.session_state.month = month
+    st.session_state.year = year
 
 
-def find_conflicts(new_task):
-    conflicts = []
+def format_time(value):
 
-    for task in st.session_state.tasks:
+    if not value:
+        return ""
 
-        if task["id"] == new_task["id"]:
-            continue
-
-        if task["completed"]:
-            continue
-
-        if task["date"] != new_task["date"]:
-            continue
-
-        if (
-            new_task["start"] < task["end"]
-            and new_task["end"] > task["start"]
-        ):
-            conflicts.append(task["title"])
-
-    return conflicts
+    return time.fromisoformat(value).strftime(
+        "%I:%M %p"
+    ).lstrip("0")
 
 
-def category_badge(category):
+def next_month(day, amount):
 
-    color = CATEGORIES.get(category, "#F1EAE4")
+    month_index = day.month - 1 + amount
 
-    return (
-        f'<span class="category-pill" '
-        f'style="background:{color}">'
-        f'{html.escape(category)}</span>'
+    year = day.year + month_index // 12
+    month = month_index % 12 + 1
+
+    new_day = min(
+        day.day,
+        calendar.monthrange(year, month)[1]
     )
 
+    return date(year, month, new_day)
 
-def validate_backup(data):
 
-    if not isinstance(data, dict):
-        raise ValueError("Invalid backup format.")
+def refresh(message):
 
-    tasks = data.get("tasks")
+    st.session_state.message = message
+    st.rerun()
 
-    if not isinstance(tasks, list):
-        raise ValueError("No valid task list found.")
-
-    clean_tasks = []
-    used_ids = set()
-
-    for task in tasks:
-
-        if not isinstance(task, dict):
-            raise ValueError("Invalid task.")
-
-        title = task.get("title")
-        category = task.get("category")
-        priority = task.get("priority")
-
-        if not isinstance(title, str) or not title.strip():
-            raise ValueError("A task is missing its title.")
-
-        if category not in CATEGORIES:
-            raise ValueError("Unknown task category.")
-
-        if priority not in PRIORITIES:
-            raise ValueError("Invalid task priority.")
-
-        task_date = date.fromisoformat(task["date"])
-        start = time.fromisoformat(task["start"])
-        end = time.fromisoformat(task["end"])
-
-        if end <= start:
-            raise ValueError("Invalid task time range.")
-
-        task_id = str(task.get("id") or uuid.uuid4())
-
-        if task_id in used_ids:
-            task_id = str(uuid.uuid4())
-
-        used_ids.add(task_id)
-
-        clean_tasks.append({
-            "id": task_id,
-            "title": title.strip(),
-            "category": category,
-            "date": task_date.isoformat(),
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "priority": priority,
-            "notes": str(task.get("notes", "")),
-            "course": str(task.get("course", "")),
-            "type": str(task.get("type", "Task")),
-            "minutes": max(0, int(task.get("minutes", 0))),
-            "completed": task.get("completed") is True
-        })
-
-    name = data.get("name", "Lovely")
-
-    if not isinstance(name, str):
-        name = "Lovely"
-
-    courses = data.get("courses", [])
-
-    if not isinstance(courses, list):
-        courses = []
-
-    courses = [
-        course for course in courses
-        if isinstance(course, str) and course.strip()
-    ]
-
-    return clean_tasks, name, courses
 
 # ================================================
-# 5. SIDEBAR
+# SIDEBAR
 # ================================================
 
 with st.sidebar:
 
-    render_html(
-        '<h1 style="font-size:28px!important">'
-        '✿ Bloom Planner</h1>'
+    render(
+        '<div class="brand">'
+        '✿ Bloom Planner'
+        '</div>'
     )
 
-    st.caption("Your little corner of organization.")
+    st.caption(
+        "Your little corner of organization."
+    )
 
     st.divider()
 
@@ -468,78 +494,100 @@ with st.sidebar:
     page = st.radio(
         "Navigation",
         [
-            "🏠 Home",
-            "📅 Calendar",
-            "📚 School",
-            "💼 Work",
-            "🎀 Sorority & Organizations",
-            "♡ Personal",
-            "🌿 Wellness",
+            "⌂ Home",
+            "▦ Calendar",
+            "School",
+            "Work",
+            "Sorority & Organizations",
+            "Personal",
+            "Wellness",
             "✓ To-Do List",
-            "🔔 Reminders",
-            "📊 Analytics",
-            "⚙ Settings"
+            "Reminders",
+            "Analytics",
+            "Settings"
         ],
         label_visibility="collapsed"
     )
 
     st.divider()
 
-    st.button(
-        "＋ New task",
-        use_container_width=True,
-        on_click=open_editor
+    selected_category = (
+        page if page in CATEGORIES else "School"
     )
 
-    render_html(
-        '<div class="quote-card">'
-        'A little progress each day adds up '
-        'to lovely things.<br><br>♡'
+    st.button(
+        "＋ New plan",
+        use_container_width=True,
+        on_click=open_editor,
+        args=(None, selected_category)
+    )
+
+    render(
+        '<div class="quote">'
+        'A little progress each day '
+        'adds up to lovely things.'
+        '<br><br>♡'
         '</div>'
     )
 
-    st.caption("Bloom Planner · Version 2.1")
+    st.success("Database connected")
+
+    st.caption("Bloom Planner · Version 3.0")
+
+
+if st.session_state.message:
+
+    st.success(st.session_state.message)
+    st.session_state.message = ""
+
 
 # ================================================
-# 6. CREATE AND EDIT TASKS
+# CREATE AND EDIT TASKS
 # ================================================
 
-if st.session_state.show_editor:
+if st.session_state.editor_open:
 
-    existing = find_task(
-        st.session_state.editing_id
+    existing = next(
+        (
+            task for task in tasks
+            if task["id"]
+            == st.session_state.editing_id
+        ),
+        None
     )
 
-    st.subheader(
+    st.header(
         "Edit your plan"
         if existing
-        else "🌷 Create a new plan"
+        else "✿ Create a new plan"
     )
 
-    categories = list(CATEGORIES.keys())
+    names = list(CATEGORIES.keys())
 
     with st.form(
-        "task_form_" +
+        "editor_" +
         str(st.session_state.form_version)
     ):
 
         title = st.text_input(
-            "Task or event name",
+            "Name of your plan",
             value=existing["title"]
             if existing else "",
             placeholder="What are we planning?"
         )
 
-        col1, col2 = st.columns(2)
+        left, right = st.columns(2)
 
-        with col1:
+        with left:
 
             category = st.selectbox(
                 "Category",
-                categories,
-                index=categories.index(
+                names,
+                index=names.index(
                     existing["category"]
-                ) if existing else 0
+                    if existing
+                    else st.session_state.default_category
+                )
             )
 
             task_date = st.date_input(
@@ -553,56 +601,46 @@ if st.session_state.show_editor:
             start = st.time_input(
                 "Start time",
                 value=time.fromisoformat(
-                    existing["start"]
-                ) if existing else time(9, 0)
+                    existing["start_time"]
+                ) if existing
+                and existing.get("start_time")
+                else time(9, 0)
             )
 
             course = st.text_input(
                 "Course / Subject (optional)",
-                value=existing.get("course", "")
-                if existing else "",
-                placeholder="Example: Calculus I"
+                value=existing.get("course") or ""
+                if existing else ""
             )
 
-        with col2:
+        with right:
 
             priority = st.selectbox(
                 "Priority",
                 PRIORITIES,
                 index=PRIORITIES.index(
                     existing["priority"]
-                ) if existing else 1
+                    if existing else "Medium"
+                )
             )
 
             end = st.time_input(
                 "End time",
                 value=time.fromisoformat(
-                    existing["end"]
-                ) if existing else time(10, 0)
-            )
-
-            task_types = [
-                "Task",
-                "Assignment",
-                "Exam",
-                "Class",
-                "Meeting",
-                "Work shift",
-                "Appointment",
-                "Event",
-                "Workout"
-            ]
-
-            existing_type = (
-                existing.get("type", "Task")
-                if existing else "Task"
+                    existing["end_time"]
+                ) if existing
+                and existing.get("end_time")
+                else time(10, 0)
             )
 
             task_type = st.selectbox(
                 "Type of plan",
-                task_types,
-                index=task_types.index(existing_type)
-                if existing_type in task_types else 0
+                TYPES,
+                index=TYPES.index(
+                    existing.get("type", "Task")
+                ) if existing
+                and existing.get("type") in TYPES
+                else 0
             )
 
             minutes = st.number_input(
@@ -610,198 +648,293 @@ if st.session_state.show_editor:
                 min_value=0,
                 step=15,
                 value=int(
-                    existing.get("minutes", 0)
+                    existing.get("minutes") or 0
                 ) if existing else 0
             )
 
         notes = st.text_area(
             "Notes",
-            value=existing["notes"]
-            if existing else "",
-            placeholder=(
-                "Assignment details, locations, "
-                "meeting notes..."
-            )
+            value=existing.get("notes") or ""
+            if existing else ""
         )
+
+        if not existing:
+
+            recurrence = st.selectbox(
+                "Repeat",
+                REPEATS
+            )
+
+            occurrences = st.number_input(
+                "Number of occurrences, including first",
+                min_value=1,
+                max_value=100,
+                value=4
+            )
+
+        else:
+
+            recurrence = (
+                existing.get("recurrence") or "None"
+            )
+
+            occurrences = 1
+
+            st.caption(
+                "Editing this occurrence only."
+            )
 
         allow_overlap = st.checkbox(
             "Allow overlapping commitments"
         )
 
-        save_col, cancel_col = st.columns(2)
+        a, b = st.columns(2)
 
-        with save_col:
-            submitted = st.form_submit_button(
-                "♡ Save my plan",
-                use_container_width=True
-            )
+        submitted = a.form_submit_button(
+            "♡ Save my plan",
+            use_container_width=True
+        )
 
-        with cancel_col:
-            cancelled = st.form_submit_button(
-                "Cancel",
-                use_container_width=True
-            )
+        cancelled = b.form_submit_button(
+            "Cancel",
+            use_container_width=True
+        )
 
         if cancelled:
+
             close_editor()
             st.rerun()
 
         if submitted:
 
             if not title.strip():
-                st.error("Please enter a task name.")
+
+                st.error("Enter a name for your plan.")
 
             elif end <= start:
+
                 st.error(
                     "End time must be after start time."
                 )
 
             else:
 
-                new_task = {
-                    "id": existing["id"]
-                    if existing
-                    else str(uuid.uuid4()),
+                count = (
+                    int(occurrences)
+                    if recurrence != "None"
+                    and not existing
+                    else 1
+                )
 
-                    "title": title.strip(),
-                    "category": category,
-                    "date": task_date.isoformat(),
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                    "priority": priority,
-                    "notes": notes.strip(),
-                    "course": course.strip(),
-                    "type": task_type,
-                    "minutes": int(minutes),
+                records = []
 
-                    "completed": existing["completed"]
-                    if existing else False
-                }
+                for i in range(count):
 
-                conflicts = find_conflicts(new_task)
+                    day = task_date
+
+                    if recurrence == "Daily":
+
+                        day += timedelta(days=i)
+
+                    elif recurrence == "Weekly":
+
+                        day += timedelta(weeks=i)
+
+                    elif recurrence == "Monthly":
+
+                        day = next_month(task_date, i)
+
+                    record = {
+                        "id": existing["id"]
+                        if existing
+                        else str(uuid.uuid4()),
+
+                        "title": title.strip(),
+                        "category": category,
+                        "date": day.isoformat(),
+                        "start_time": start.isoformat(),
+                        "end_time": end.isoformat(),
+                        "priority": priority,
+                        "course": course.strip(),
+                        "type": task_type,
+                        "notes": notes.strip(),
+                        "minutes": int(minutes),
+                        "recurrence": recurrence,
+
+                        "completed": existing["completed"]
+                        if existing else False
+                    }
+
+                    records.append(record)
+
+                conflicts = []
+
+                for record in records:
+
+                    for other in tasks:
+
+                        if (
+                            other["id"] == record["id"]
+                            or other["completed"]
+                            or other["date"] != record["date"]
+                            or not other.get("start_time")
+                            or not other.get("end_time")
+                        ):
+
+                            continue
+
+                        if (
+                            time.fromisoformat(
+                                record["start_time"]
+                            )
+                            < time.fromisoformat(
+                                other["end_time"]
+                            )
+                            and time.fromisoformat(
+                                record["end_time"]
+                            )
+                            > time.fromisoformat(
+                                other["start_time"]
+                            )
+                        ):
+
+                            conflicts.append(
+                                other["title"]
+                            )
 
                 if conflicts and not allow_overlap:
 
                     st.warning(
                         "Schedule conflict with: "
-                        + ", ".join(conflicts)
-                        + ". Change the time or allow "
-                        "overlapping commitments."
+                        + ", ".join(
+                            sorted(set(conflicts))
+                        )
                     )
 
                 else:
 
-                    if existing:
+                    try:
 
-                        st.session_state.tasks = [
-                            new_task
-                            if task["id"] == existing["id"]
-                            else task
-                            for task in st.session_state.tasks
-                        ]
+                        save_tasks(records)
+                        close_editor()
 
-                    else:
-
-                        st.session_state.tasks.append(
-                            new_task
+                        refresh(
+                            f"{len(records)} plan(s) "
+                            "saved permanently. ♡"
                         )
 
-                    close_editor()
-                    st.rerun()
+                    except Exception:
+
+                        st.error(
+                            "Could not save your plan. "
+                            "Your database may be unavailable."
+                        )
+
 
 # ================================================
-# 7. DISPLAY TASKS
+# DISPLAY TASKS
 # ================================================
 
-def display_tasks(tasks, prefix="task"):
+def display_tasks(records, prefix):
 
-    if not tasks:
+    if not records:
 
-        render_html(
-            '<div style="background:#F7ECEF;'
-            'padding:20px;border-radius:15px;'
-            'color:#896675;">'
+        render(
+            '<div class="empty-card">'
             'Nothing planned here yet. ♡'
             '</div>'
         )
 
         return
 
-    for task in tasks:
+    for task in records:
 
         task_id = task["id"]
         title = html.escape(task["title"])
+
+        if task["completed"]:
+
+            title = f"<s>{title}</s>"
+
+        category = task["category"]
+
+        color = CATEGORIES.get(
+            category, "#EFE7E4"
+        )
+
         notes = html.escape(
-            task.get("notes", "")
+            task.get("notes") or ""
         ).replace("\n", "<br>")
 
         course = html.escape(
-            task.get("course", "")
+            task.get("course") or ""
         )
 
-        task_type = html.escape(
-            task.get("type", "Task")
+        kind = html.escape(
+            task.get("type") or "Task"
         )
 
-        task_day = date.fromisoformat(task["date"])
+        priority = html.escape(
+            task.get("priority") or "Medium"
+        )
+
+        day = date.fromisoformat(task["date"])
 
         overdue = (
-            task_day < today
+            day < today
             and not task["completed"]
         )
 
-        if task["completed"]:
-            title = f"<s>{title}</s>"
-
-        priority_colors = {
-            "Low": "#819B79",
-            "Medium": "#9C813F",
-            "High": "#C58365",
-            "Urgent": "#BF5268"
-        }
-
-        priority_color = priority_colors[
-            task["priority"]
-        ]
-
-        overdue_text = (
-            " · OVERDUE" if overdue else ""
+        time_label = (
+            format_time(task.get("start_time"))
+            + " – "
+            + format_time(task.get("end_time"))
         )
 
         with st.container(border=True):
 
-            render_html(
-                f'<div class="task-title">{title}</div>'
-                + category_badge(task["category"])
-                + f'<span class="category-pill" '
-                f'style="background:#FFF4EF;'
-                f'color:{priority_color};">'
-                f'{task["priority"]} priority'
-                f'{overdue_text}</span>'
-                f'<div class="task-description">'
-                f'{task_type} · '
-                f'{task_day.strftime("%b %d, %Y")}'
-                f' · {format_time(task["start"])}'
-                f' – {format_time(task["end"])}'
-                f'</div>'
-                f'<div class="task-description">'
+            render(
+                f'<div class="task-title">'
+                f'{title}</div>'
+
+                f'<span class="pill" '
+                f'style="background:{color}">'
+                f'{html.escape(category)}</span>'
+
+                f'<span class="pill" '
+                f'style="background:#FFF1EB">'
+                f'{priority} priority'
+                f'{" · Overdue" if overdue else ""}'
+                f'</span>'
+
+                f'<div class="task-detail">'
+                f'{kind} · '
+                f'{day.strftime("%b %d, %Y")}'
+                f' · {time_label}</div>'
+
+                f'<div class="task-detail">'
                 f'{course}</div>'
-                f'<div class="task-description">'
+
+                f'<div class="task-detail">'
                 f'{notes}</div>'
             )
 
-            col1, col2, col3 = st.columns(3)
+            a, b, c = st.columns(3)
 
-            col1.button(
+            if a.button(
                 "Undo" if task["completed"]
                 else "✓ Complete",
                 key=prefix + "_done_" + task_id,
-                on_click=complete_task,
-                args=(task_id,),
                 use_container_width=True
-            )
+            ):
 
-            col2.button(
+                try:
+                    toggle_task(task)
+                    refresh("Plan updated.")
+                except Exception:
+                    st.error("Unable to update plan.")
+
+            b.button(
                 "Edit",
                 key=prefix + "_edit_" + task_id,
                 on_click=open_editor,
@@ -809,35 +942,76 @@ def display_tasks(tasks, prefix="task"):
                 use_container_width=True
             )
 
-            col3.button(
+            if c.button(
                 "Delete",
                 key=prefix + "_delete_" + task_id,
-                on_click=delete_task,
-                args=(task_id,),
                 use_container_width=True
-            )
+            ):
 
-# ================================================
-# 8. SEARCH AND FILTERS
-# ================================================
+                st.session_state[
+                    "confirm_" + task_id
+                ] = True
 
-def filter_tasks(tasks, prefix):
+            if st.session_state.get(
+                "confirm_" + task_id, False
+            ):
 
-    col1, col2 = st.columns([2, 1])
+                st.warning("Delete this plan?")
 
-    search = col1.text_input(
+                yes, no = st.columns(2)
+
+                if yes.button(
+                    "Confirm delete",
+                    key=prefix + "_yes_" + task_id
+                ):
+
+                    try:
+
+                        remove_task(task_id)
+
+                        st.session_state.pop(
+                            "confirm_" + task_id,
+                            None
+                        )
+
+                        refresh("Plan deleted.")
+
+                    except Exception:
+
+                        st.error(
+                            "Unable to delete plan."
+                        )
+
+                if no.button(
+                    "Cancel",
+                    key=prefix + "_no_" + task_id
+                ):
+
+                    st.session_state.pop(
+                        "confirm_" + task_id,
+                        None
+                    )
+
+                    st.rerun()
+
+
+def filter_tasks(records, prefix):
+
+    a, b = st.columns([2, 1])
+
+    search = a.text_input(
         "Search",
         placeholder="Search your plans...",
         key=prefix + "_search"
     )
 
-    priority = col2.selectbox(
+    priority = b.selectbox(
         "Priority",
         ["All"] + PRIORITIES,
         key=prefix + "_priority"
     )
 
-    result = tasks
+    result = records
 
     if search:
 
@@ -846,8 +1020,12 @@ def filter_tasks(tasks, prefix):
         result = [
             task for task in result
             if query in task["title"].lower()
-            or query in task.get("notes", "").lower()
-            or query in task.get("course", "").lower()
+            or query in (
+                task.get("notes") or ""
+            ).lower()
+            or query in (
+                task.get("course") or ""
+            ).lower()
         ]
 
     if priority != "All":
@@ -859,22 +1037,14 @@ def filter_tasks(tasks, prefix):
 
     return result
 
-# ================================================
-# 9. CALCULATE DASHBOARD STATISTICS
-# ================================================
 
-tasks = get_tasks()
+# ================================================
+# DASHBOARD CALCULATIONS
+# ================================================
 
 today_tasks = [
     task for task in tasks
     if task["date"] == today.isoformat()
-]
-
-upcoming_tasks = [
-    task for task in tasks
-    if today < date.fromisoformat(task["date"])
-    <= today + timedelta(days=7)
-    and not task["completed"]
 ]
 
 completed_today = [
@@ -882,57 +1052,68 @@ completed_today = [
     if task["completed"]
 ]
 
-overdue_tasks = [
+upcoming = [
+    task for task in tasks
+    if today < date.fromisoformat(task["date"])
+    <= today + timedelta(days=7)
+    and not task["completed"]
+]
+
+overdue = [
     task for task in tasks
     if date.fromisoformat(task["date"]) < today
     and not task["completed"]
 ]
 
+
 # ================================================
-# 10. HOME DASHBOARD
+# HOME
 # ================================================
 
-if page == "🏠 Home":
+if page == "⌂ Home":
 
-    safe_name = html.escape(
-        st.session_state.planner_name
-    )
+    safe_name = html.escape(planner_name)
 
-    render_html(
-        f'<div class="hero-card">'
-        f'<div class="eyebrow">'
-        f'YOUR PERSONAL PLANNER</div>'
+    render(
+        '<div class="hero">'
+        '<div class="eyebrow">'
+        'YOUR PERSONAL PLANNER</div>'
+
         f'<div class="hero-title">'
         f'Hello, {safe_name}! ✿</div>'
+
         f'<div class="hero-subtitle">'
         f'{today.strftime("%A, %B %d, %Y")}'
         f'</div>'
-        f'<div class="hero-subtitle">'
-        f'Organize your life. Grow at your own pace.'
-        f'</div></div>'
+
+        '<div class="hero-subtitle">'
+        'Organize your life. '
+        'Grow at your own pace.'
+        '</div></div>'
     )
 
-    col1, col2, col3, col4 = st.columns(4)
+    cards = st.columns(4)
 
-    col1.metric(
-        "Today",
-        len(today_tasks)
-    )
+    for column, label, value, color in zip(
+        cards,
+        ["Today", "Upcoming", "Completed", "Overdue"],
+        [
+            len(today_tasks),
+            len(upcoming),
+            len(completed_today),
+            len(overdue)
+        ],
+        [
+            "#F3D6E1",
+            "#DCE8D5",
+            "#E5DCF4",
+            "#F8E0D0"
+        ]
+    ):
 
-    col2.metric(
-        "Upcoming",
-        len(upcoming_tasks)
-    )
+        with column:
 
-    col3.metric(
-        "Completed",
-        len(completed_today)
-    )
-
-    col4.metric(
-        "Overdue",
-        len(overdue_tasks)
-    )
+            stat_card(label, value, color)
 
     st.write("")
 
@@ -941,6 +1122,12 @@ if page == "🏠 Home":
     with left:
 
         st.header("Today's agenda")
+
+        st.button(
+            "+ Add to today's schedule",
+            on_click=open_editor,
+            args=(None, "School", today)
+        )
 
         display_tasks(
             filter_tasks(today_tasks, "home"),
@@ -967,9 +1154,9 @@ if page == "🏠 Home":
 
         st.header("Coming up")
 
-        for task in upcoming_tasks[:5]:
+        for task in upcoming[:5]:
 
-            days = (
+            remaining = (
                 date.fromisoformat(task["date"])
                 - today
             ).days
@@ -978,11 +1165,14 @@ if page == "🏠 Home":
 
             st.caption(
                 f"{task['category']} · "
-                f"In {days} day(s)"
+                f"{remaining} day(s) away"
             )
 
-        if not upcoming_tasks:
-            st.caption("Your next few days look clear.")
+        if not upcoming:
+
+            st.caption(
+                "Your next few days look clear."
+            )
 
         st.divider()
 
@@ -992,24 +1182,24 @@ if page == "🏠 Home":
             days=today.weekday()
         )
 
-        weekly_data = []
+        week_data = []
 
         for offset in range(7):
 
             day = monday + timedelta(days=offset)
 
-            weekly_data.append({
+            week_data.append({
                 "Day": day.strftime("%a"),
                 "Plans": sum(
-                    1 for task in tasks
-                    if task["date"] == day.isoformat()
+                    task["date"] == day.isoformat()
+                    for task in tasks
                 )
             })
 
-        weekly_df = pd.DataFrame(weekly_data)
+        df = pd.DataFrame(week_data)
 
-        weekly_df["Day"] = pd.Categorical(
-            weekly_df["Day"],
+        df["Day"] = pd.Categorical(
+            df["Day"],
             categories=[
                 "Mon", "Tue", "Wed", "Thu",
                 "Fri", "Sat", "Sun"
@@ -1018,17 +1208,18 @@ if page == "🏠 Home":
         )
 
         st.bar_chart(
-            weekly_df,
+            df,
             x="Day",
             y="Plans",
             color="#C995A9"
         )
 
+
 # ================================================
-# 11. CALENDAR
+# CALENDAR
 # ================================================
 
-elif page == "📅 Calendar":
+elif page == "▦ Calendar":
 
     st.title("Your calendar")
 
@@ -1037,124 +1228,122 @@ elif page == "📅 Calendar":
     )
 
     view = st.radio(
-        "Calendar view",
+        "View",
         ["Month", "Week", "Day"],
         horizontal=True
     )
 
     if view == "Month":
 
-        year = st.session_state.calendar_year
-        month = st.session_state.calendar_month
+        year = st.session_state.year
+        month = st.session_state.month
 
-        prev, heading, nxt = st.columns([1, 5, 1])
+        a, b, c = st.columns([1, 5, 1])
 
-        prev.button(
+        a.button(
             "←",
-            key="previous_month",
             on_click=change_month,
             args=(-1,)
         )
 
-        with heading:
+        b.subheader(
+            f"{calendar.month_name[month]} {year}"
+        )
 
-            render_html(
-                f'<div class="calendar-heading">'
-                f'{calendar.month_name[month]} {year}'
-                f'</div>'
-            )
-
-        nxt.button(
+        c.button(
             "→",
-            key="next_month",
             on_click=change_month,
             args=(1,)
         )
 
-        weekdays = [
-            "Mon", "Tue", "Wed", "Thu",
-            "Fri", "Sat", "Sun"
-        ]
+        for column, label in zip(
+            st.columns(7),
+            ["Mon", "Tue", "Wed", "Thu",
+             "Fri", "Sat", "Sun"]
+        ):
 
-        cols = st.columns(7)
+            column.markdown("**" + label + "**")
 
-        for col, day_name in zip(cols, weekdays):
-            col.markdown("**" + day_name + "**")
+        for week in calendar.monthcalendar(
+            year, month
+        ):
 
-        for week in calendar.monthcalendar(year, month):
+            columns = st.columns(7)
 
-            cols = st.columns(7)
+            for column, day in zip(columns, week):
 
-            for col, day in zip(cols, week):
+                with column:
 
-                with col:
-
-                    if day == 0:
+                    if not day:
 
                         st.write("")
+                        continue
 
-                    else:
+                    current = date(year, month, day)
 
-                        current = date(year, month, day)
+                    plans = [
+                        task for task in tasks
+                        if task["date"]
+                        == current.isoformat()
+                    ]
 
-                        day_tasks = [
-                            task for task in tasks
-                            if task["date"]
-                            == current.isoformat()
-                        ]
+                    label = str(day)
 
-                        label = str(day)
+                    if current == today:
+                        label += " ♡"
 
-                        if current == today:
-                            label += " ♡"
+                    if (
+                        current
+                        == st.session_state.selected_date
+                    ):
+                        label += " •"
 
-                        if current == st.session_state.selected_date:
-                            label += " •"
+                    with st.container(border=True):
 
-                        with st.container(border=True):
+                        if st.button(
+                            label,
+                            key=f"date_{year}_{month}_{day}",
+                            use_container_width=True
+                        ):
 
-                            if st.button(
-                                label,
-                                key=f"cal_{year}_{month}_{day}",
-                                use_container_width=True
-                            ):
-                                st.session_state.selected_date = current
-                                st.rerun()
+                            st.session_state.selected_date = (
+                                current
+                            )
 
-                            for task in day_tasks[:3]:
+                            st.rerun()
 
-                                color = CATEGORIES[
-                                    task["category"]
-                                ]
+                        for task in plans[:3]:
 
-                                safe_title = html.escape(
-                                    task["title"]
-                                )
+                            color = CATEGORIES.get(
+                                task["category"],
+                                "#EEE7E3"
+                            )
 
-                                render_html(
-                                    f'<div class="event-tag" '
-                                    f'style="background:{color}">'
-                                    f'{safe_title}</div>'
-                                )
+                            render(
+                                f'<div class="event-tag" '
+                                f'style="background:{color}">'
+                                f'{html.escape(task["title"])}'
+                                f'</div>'
+                            )
 
-                            if len(day_tasks) > 3:
+                        if len(plans) > 3:
 
-                                st.caption(
-                                    f"+{len(day_tasks)-3} more"
-                                )
+                            st.caption(
+                                f"+{len(plans)-3} more"
+                            )
 
         selected = st.session_state.selected_date
 
         st.divider()
 
-        st.subheader(
-            selected.strftime("%A, %B %d, %Y")
+        st.header(
+            selected.strftime("%A, %B %d")
         )
 
         st.button(
             "+ Add plan for this date",
             on_click=open_editor,
-            key="calendar_add"
+            args=(None, "School", selected)
         )
 
         display_tasks(
@@ -1162,192 +1351,166 @@ elif page == "📅 Calendar":
                 task for task in tasks
                 if task["date"] == selected.isoformat()
             ],
-            "monthly"
+            "month"
         )
 
-    elif view == "Week":
+    else:
 
         selected = st.date_input(
-            "Choose a week",
+            "Choose a date",
             value=st.session_state.selected_date
         )
 
         st.session_state.selected_date = selected
 
-        monday = selected - timedelta(
-            days=selected.weekday()
-        )
+        if view == "Week":
 
-        for offset in range(7):
+            first = selected - timedelta(
+                days=selected.weekday()
+            )
 
-            current = monday + timedelta(days=offset)
+            days = [
+                first + timedelta(days=i)
+                for i in range(7)
+            ]
+
+        else:
+
+            days = [selected]
+
+        for day in days:
 
             st.subheader(
-                current.strftime("%A, %B %d")
+                day.strftime("%A, %B %d")
+            )
+
+            st.button(
+                "+ Add plan",
+                key="add_" + day.isoformat(),
+                on_click=open_editor,
+                args=(None, "School", day)
             )
 
             display_tasks(
                 [
                     task for task in tasks
-                    if task["date"] == current.isoformat()
+                    if task["date"] == day.isoformat()
                 ],
-                "week_" + str(offset)
+                "day_" + day.isoformat()
             )
 
-    else:
-
-        selected = st.date_input(
-            "Choose a day",
-            value=st.session_state.selected_date
-        )
-
-        st.session_state.selected_date = selected
-
-        st.button(
-            "+ Add plan",
-            on_click=open_editor,
-            key="daily_add"
-        )
-
-        display_tasks(
-            [
-                task for task in tasks
-                if task["date"] == selected.isoformat()
-            ],
-            "daily"
-        )
 
 # ================================================
-# 12. CATEGORY PAGES
+# CATEGORY PAGES
 # ================================================
 
-elif page.split(" ", 1)[1] in CATEGORIES:
+elif page in CATEGORIES:
 
-    category = page.split(" ", 1)[1]
-
-    st.title(ICONS[category] + " " + category)
-
-    st.caption(
-        "Keep this part of your life "
-        "beautifully organized."
-    )
+    st.title("✿ " + page)
 
     category_tasks = [
         task for task in tasks
-        if task["category"] == category
+        if task["category"] == page
     ]
 
-    finished = [
-        task for task in category_tasks
-        if task["completed"]
-    ]
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric(
-        "Total plans",
-        len(category_tasks)
+    completed = sum(
+        task["completed"]
+        for task in category_tasks
     )
 
-    col2.metric(
+    a, b, c = st.columns(3)
+
+    a.metric("Total plans", len(category_tasks))
+
+    b.metric(
         "Remaining",
-        len(category_tasks) - len(finished)
+        len(category_tasks) - completed
     )
 
-    col3.metric(
-        "Completed",
-        len(finished)
+    c.metric("Completed", completed)
+
+    st.button(
+        "+ Add to " + page,
+        on_click=open_editor,
+        args=(None, page)
     )
 
-    if category == "School":
+    if page == "School":
 
-        st.subheader("Academic planner")
-
-        tab1, tab2, tab3, tab4 = st.tabs([
+        tabs = st.tabs([
             "All plans",
             "Assignments",
             "Exams",
             "Classes"
         ])
 
-        with tab1:
+        with tabs[0]:
 
             display_tasks(
                 filter_tasks(
-                    category_tasks,
-                    "school"
+                    category_tasks, "school"
                 ),
                 "school"
             )
 
-        with tab2:
+        for tab, kind in zip(
+            tabs[1:],
+            ["Assignment", "Exam", "Class"]
+        ):
 
-            display_tasks(
-                [
+            with tab:
+
+                selected_tasks = [
                     task for task in category_tasks
-                    if task.get("type") == "Assignment"
-                ],
-                "assignments"
-            )
+                    if task.get("type") == kind
+                ]
 
-        with tab3:
+                if kind == "Exam":
 
-            exams = [
-                task for task in category_tasks
-                if task.get("type") == "Exam"
-                and not task["completed"]
-            ]
+                    for task in selected_tasks:
 
-            for exam in exams:
+                        days = (
+                            date.fromisoformat(
+                                task["date"]
+                            ) - today
+                        ).days
 
-                days = (
-                    date.fromisoformat(exam["date"])
-                    - today
-                ).days
+                        if days >= 0:
 
-                if days >= 0:
-                    st.caption(
-                        f'{exam["title"]}: '
-                        f'{days} day(s) remaining'
-                    )
+                            st.caption(
+                                f'{task["title"]}: '
+                                f'{days} days remaining'
+                            )
 
-            display_tasks(exams, "exams")
-
-        with tab4:
-
-            display_tasks(
-                [
-                    task for task in category_tasks
-                    if task.get("type") == "Class"
-                ],
-                "classes"
-            )
+                display_tasks(
+                    selected_tasks, kind
+                )
 
     else:
 
         display_tasks(
             filter_tasks(
-                category_tasks,
-                "category"
+                category_tasks, "category"
             ),
             "category"
         )
 
+
 # ================================================
-# 13. TO-DO LIST
+# TO-DO LIST
 # ================================================
 
 elif page == "✓ To-Do List":
 
     st.title("Your to-do list")
 
-    st.caption("One small step at a time. ♡")
-
     status = st.radio(
-        "Show tasks",
+        "Show",
         ["Incomplete", "Completed", "All"],
         horizontal=True
     )
+
+    visible = tasks
 
     if status == "Incomplete":
 
@@ -1363,40 +1526,23 @@ elif page == "✓ To-Do List":
             if task["completed"]
         ]
 
-    else:
-
-        visible = tasks
-
     display_tasks(
         filter_tasks(visible, "todo"),
         "todo"
     )
 
+
 # ================================================
-# 14. REMINDERS
+# REMINDERS
 # ================================================
 
-elif page == "🔔 Reminders":
+elif page == "Reminders":
 
     st.title("Reminders & deadlines")
 
-    st.caption(
-        "Stay ahead of your upcoming commitments."
-    )
-
     st.header("Overdue")
 
-    if overdue_tasks:
-
-        st.warning(
-            f"You have {len(overdue_tasks)} "
-            "overdue plan(s)."
-        )
-
-    display_tasks(
-        overdue_tasks,
-        "overdue"
-    )
+    display_tasks(overdue, "overdue")
 
     st.header("Due today")
 
@@ -1410,218 +1556,176 @@ elif page == "🔔 Reminders":
 
     st.header("Next seven days")
 
-    display_tasks(
-        upcoming_tasks,
-        "upcoming"
-    )
+    display_tasks(upcoming, "upcoming")
 
     st.caption(
-        "Reminders are displayed inside your planner. "
-        "External notifications are not enabled yet."
+        "These reminders appear inside Bloom Planner. "
+        "Push and email notifications are not enabled."
     )
 
+
 # ================================================
-# 15. ANALYTICS
+# ANALYTICS
 # ================================================
 
-elif page == "📊 Analytics":
+elif page == "Analytics":
 
     st.title("Your life in numbers")
 
-    st.caption(
-        "Understand where your time and energy go."
+    completed = sum(
+        task["completed"] for task in tasks
     )
 
-    completed = [
-        task for task in tasks
-        if task["completed"]
-    ]
-
-    total_minutes = sum(
-        task.get("minutes", 0)
+    minutes = sum(
+        task.get("minutes") or 0
         for task in tasks
     )
 
     rate = (
-        len(completed) / len(tasks)
+        completed / len(tasks)
         if tasks else 0
     )
 
-    col1, col2, col3 = st.columns(3)
+    a, b, c = st.columns(3)
 
-    col1.metric("Total plans", len(tasks))
-    col2.metric("Completion", f"{rate:.0%}")
-
-    col3.metric(
-        "Hours tracked",
-        round(total_minutes / 60, 1)
-    )
+    a.metric("Total plans", len(tasks))
+    b.metric("Completion", f"{rate:.0%}")
+    c.metric("Hours tracked", round(minutes / 60, 1))
 
     st.header("Plans by category")
 
     for category, color in CATEGORIES.items():
 
         count = sum(
-            1 for task in tasks
-            if task["category"] == category
+            task["category"] == category
+            for task in tasks
         )
 
-        percentage = (
-            count / len(tasks) if tasks else 0
+        percent = (
+            100 * count / len(tasks)
+            if tasks else 0
         )
 
-        safe_category = html.escape(category)
-
-        render_html(
-            f'<div style="margin:14px 0;">'
-            f'<b>{safe_category}</b> · {count} plans'
+        render(
+            f'<div style="margin:15px 0">'
+            f'<b>{html.escape(category)}</b>'
+            f' · {count} plans'
             f'<div style="background:#EEE6E5;'
-            f'height:16px;border-radius:20px;'
-            f'margin-top:8px;overflow:hidden;">'
+            f'height:15px;border-radius:20px;'
+            f'margin-top:8px;overflow:hidden">'
             f'<div style="background:{color};'
-            f'width:{percentage*100}%;'
-            f'height:16px;border-radius:20px;">'
+            f'width:{percent}%;height:15px">'
             f'</div></div></div>'
         )
 
     st.header("Time spent by category")
 
-    time_data = []
-
-    for category in CATEGORIES:
-
-        minutes = sum(
-            task.get("minutes", 0)
-            for task in tasks
-            if task["category"] == category
-        )
-
-        time_data.append({
+    data = [
+        {
             "Category": category,
-            "Hours": round(minutes / 60, 2)
-        })
+            "Hours": round(
+                sum(
+                    task.get("minutes") or 0
+                    for task in tasks
+                    if task["category"] == category
+                ) / 60,
+                2
+            )
+        }
+        for category in CATEGORIES
+    ]
 
     st.bar_chart(
-        pd.DataFrame(time_data),
+        pd.DataFrame(data),
         x="Category",
         y="Hours",
         color="#B5C7A8"
     )
 
+
 # ================================================
-# 16. SETTINGS AND BACKUPS
+# SETTINGS
 # ================================================
 
-elif page == "⚙ Settings":
+elif page == "Settings":
 
     st.title("Make it yours")
 
-    st.subheader("Personalization")
+    st.header("Personalization")
 
     name = st.text_input(
         "What should Bloom call you?",
-        value=st.session_state.planner_name
+        value=planner_name
     )
 
     if st.button("Save preferences"):
 
-        st.session_state.planner_name = (
-            name.strip() or "Lovely"
-        )
+        try:
 
-        st.success(
-            "Your preferences have been updated."
-        )
+            save_name(name.strip() or "Lovely")
+
+            refresh("Preferences saved permanently.")
+
+        except Exception:
+
+            st.error(
+                "Unable to save preferences."
+            )
 
     st.divider()
 
-    st.subheader("Your category colors")
+    st.header("Category colors")
 
     for category, color in CATEGORIES.items():
 
-        render_html(
+        render(
             f'<div style="padding:14px;'
-            f'margin:8px 0;background:{color};'
-            f'border-radius:12px;color:#56464D;">'
+            f'background:{color};'
+            f'border-radius:12px;'
+            f'margin:8px 0">'
             f'{html.escape(category)}</div>'
         )
 
     st.divider()
 
-    st.subheader("Download your planner")
+    st.header("Database")
 
-    backup = {
-        "name": st.session_state.planner_name,
-        "tasks": st.session_state.tasks,
-        "courses": st.session_state.courses
-    }
+    st.success(
+        "Your planner is connected to Supabase."
+    )
+
+    st.write(
+        f"Saved plans: {len(tasks)}"
+    )
+
+    if st.button("Refresh saved information"):
+
+        st.rerun()
+
+    st.header("Download your information")
+
+    export_df = pd.DataFrame(tasks)
 
     st.download_button(
-        "↓ Download planner backup",
-        data=json.dumps(
-            backup,
-            indent=2,
-            ensure_ascii=False
-        ),
-        file_name="bloom_planner_backup.json",
-        mime="application/json"
+        "Download planner CSV",
+        data=export_df.to_csv(index=False),
+        file_name="bloom_planner_backup.csv",
+        mime="text/csv"
     )
 
-    st.subheader("Restore your planner")
-
-    uploaded = st.file_uploader(
-        "Upload your saved Bloom Planner backup",
-        type=["json"]
+    st.caption(
+        "This version exports saved tasks as CSV. "
+        "Backup importing is not implemented yet."
     )
 
-    confirm_restore = st.checkbox(
-        "Replace my current tasks with this backup"
-    )
-
-    if st.button(
-        "Restore backup",
-        disabled=(
-            uploaded is None
-            or not confirm_restore
-        )
-    ):
-
-        try:
-
-            data = json.loads(
-                uploaded.getvalue().decode("utf-8")
-            )
-
-            restored_tasks, restored_name, restored_courses = (
-                validate_backup(data)
-            )
-
-            st.session_state.tasks = restored_tasks
-            st.session_state.planner_name = restored_name
-            st.session_state.courses = restored_courses
-
-            st.success("Your planner has been restored.")
-
-        except Exception as error:
-
-            st.error(
-                "Unable to restore this backup: "
-                + str(error)
-            )
-
-    st.info(
-        "Your plans are currently stored in your "
-        "active session. Download a backup before "
-        "refreshing or closing the website."
-    )
 
 # ================================================
-# 17. FOOTER
+# FOOTER
 # ================================================
 
 st.divider()
 
-render_html(
+render(
     '<div class="footer">'
     '✿ Bloom Planner · '
     'Made for a beautifully organized life ♡'
