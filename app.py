@@ -38,6 +38,7 @@ try:
     settings = read_table("planner_settings")
     courses = sorted(read_table("planner_courses"), key=lambda c: c["name"].lower())
     grades = read_table("planner_grades")
+    grading_groups = read_table("planner_grade_categories")
 except Exception:
     st.error("Cannot load planner tables. Check Supabase availability and run the Version 4 upgrade SQL first.")
     st.stop()
@@ -67,6 +68,9 @@ h2 {font-size:26px!important;} h3 {font-size:21px!important;}
 .weekgrid {display:grid;grid-template-columns:65px repeat(7,minmax(105px,1fr));min-width:800px;border:1px solid #E9DDE1;border-radius:12px;overflow:hidden;background:#fff;}
 .weekcell {min-height:48px;border-bottom:1px solid #EEE5E2;border-right:1px solid #EEE5E2;padding:5px;font-size:11px;color:#65525A;}
 .weekhead {background:#F4DCE4;font-weight:600;}
+.weekline {height:48px;border-bottom:1px solid #EEE5E2;box-sizing:border-box;}
+.timeevent {position:absolute;border-radius:7px;padding:5px;box-sizing:border-box;overflow:hidden;font-size:11px;color:#56464D;border:1px solid #ffffff;}
+.monthslots {height:112px;overflow:hidden;}
 </style>''', unsafe_allow_html=True)
 
 def esc(value):
@@ -125,6 +129,12 @@ def move_month(n):
 
 def select_day(d):
     st.session_state.selected = d
+    st.session_state.month = d.replace(day=1)
+    for k in ("calendar_date_Week","calendar_date_Day"):
+        st.session_state.pop(k,None)
+
+def move_week(n):
+    select_day(st.session_state.selected+timedelta(weeks=n))
 
 def write_rows(table, rows):
     db.table(table).upsert(rows).execute()
@@ -137,7 +147,7 @@ with st.sidebar:
     st.button("＋ New plan", on_click=open_editor, args=(None,page if page in COLORS else "School",today), use_container_width=True)
     st.divider()
     render('<div class="hero" style="padding:18px;text-align:center;font-style:italic;color:#896675">A little progress each day adds up to lovely things. ♡</div>')
-    st.caption("Database connected · Version 4.0")
+    st.caption("Database connected · Version 4.1")
 
 if st.session_state.flash:
     st.success(st.session_state.flash)
@@ -247,22 +257,41 @@ def stat(label,value,color): render(f'<div class="stat" style="background:{color
 
 def week_grid(first):
     days=[first+timedelta(days=i) for i in range(7)]
-    cells=['<div class="weekcell weekhead">Time</div>']+[f'<div class="weekcell weekhead">{d:%a %m/%d}</div>' for d in days]
-    def tag(t,label): return f'<div class="event" style="background:{COLORS.get(t["category"],"#EEE5E2")}">{esc(label)}</div>'
+    def tag(t):
+        return f'<div class="event" style="background:{COLORS.get(t["category"],"#EEE5E2")}">{esc(t["title"])}</div>'
+    def minute(v):
+        x=time.fromisoformat(v); return x.hour*60+x.minute+x.second/60
+    def timed(d):
+        return [t for t in for_day(d) if not t.get("all_day") and t.get("start_time") and t.get("end_time") and minute(t["end_time"])>minute(t["start_time"])]
+    events=[t for d in days for t in timed(d)]
+    lo=min([7]+[int(minute(t["start_time"])//60) for t in events]); hi=max([20]+[min(24,int((minute(t["end_time"])+59.999)//60)) for t in events])
+    cells=['<div class="weekcell weekhead">Time</div>']+[f'<div class="weekcell weekhead" style="background:{"#E5EDD9" if d==today else "#F4DCE4"}">{d:%a %m/%d}</div>' for d in days]
     cells.append('<div class="weekcell">All day</div>')
-    for d in days: cells.append('<div class="weekcell">'+''.join(tag(t,t["title"]) for t in for_day(d) if t.get("all_day") or not t.get("start_time"))+'</div>')
-    timed=[t for d in days for t in for_day(d) if not t.get("all_day") and t.get("start_time") and t.get("end_time")]
-    lo=min([7]+[time.fromisoformat(t["start_time"]).hour for t in timed]); hi=max([20]+[min(24,time.fromisoformat(t["end_time"]).hour+1) for t in timed])
-    for hour in range(lo,hi):
-        cells.append(f'<div class="weekcell">{hour%12 or 12} {"AM" if hour<12 else "PM"}</div>')
-        for d in days:
-            labels=[]
-            for t in for_day(d):
-                if t.get("all_day") or not t.get("start_time") or not t.get("end_time"): continue
-                s=time.fromisoformat(t["start_time"]); e=time.fromisoformat(t["end_time"])
-                if s.hour*60+s.minute < (hour+1)*60 and e.hour*60+e.minute > hour*60:
-                    labels.append(tag(t,(fmt(t["start_time"])+" · "+t["title"]) if s.hour==hour else "↳ "+t["title"]))
-            cells.append('<div class="weekcell">'+''.join(labels)+'</div>')
+    for d in days: cells.append('<div class="weekcell">'+''.join(tag(t) for t in for_day(d) if t.get("all_day") or not t.get("start_time"))+'</div>')
+    cells.append('<div>'+''.join(f'<div class="weekline" style="padding:5px;font-size:11px">{h%12 or 12} {"AM" if h<12 else "PM"}</div>' for h in range(lo,hi))+'</div>')
+    for d in days:
+        plans=sorted(timed(d),key=lambda t:minute(t["start_time"]))
+        lanes=[]; blocks=[]
+        # Assign overlapping events to separate lanes, resetting after each group.
+        group=[]; group_end=-1
+        def flush(group):
+            if not group: return []
+            width=100/(1+max(x[1] for x in group))
+            return [(t,lane,width) for t,lane in group]
+        for t in plans:
+            start=minute(t["start_time"]); end=minute(t["end_time"])
+            if start>=group_end:
+                blocks.extend(flush(group)); group=[]; lanes=[]; group_end=-1
+            lane=next((i for i,v in enumerate(lanes) if v<=start),len(lanes))
+            if lane==len(lanes): lanes.append(end)
+            else: lanes[lane]=end
+            group.append((t,lane)); group_end=max(group_end,end)
+        blocks.extend(flush(group))
+        content='<div style="position:relative;border-right:1px solid #EEE5E2;">'+('<div class="weekline"></div>'*(hi-lo))
+        for t,lane,width in blocks:
+            top=(minute(t["start_time"])-lo*60)*.8; height=(minute(t["end_time"])-minute(t["start_time"]))* .8
+            content+=f'<div class="timeevent" title="{esc(t["title"]+" · "+timing(t))}" style="top:{top}px;height:{height}px;left:{lane*width}%;width:{width}%;background:{COLORS.get(t["category"],"#EEE5E2")}"><b>{esc(t["title"])}</b><br>{esc(timing(t))}</div>'
+        cells.append(content+'</div>')
     render('<div class="weekwrap"><div class="weekgrid">'+''.join(cells)+'</div></div>')
 
 # iCalendar export. UTC timed events; DATE values for all-day events.
@@ -314,6 +343,8 @@ if page=="Home":
 elif page=="Calendar":
     st.title("Your calendar")
     view=st.radio("View",["Month","Week","Day"],horizontal=True)
+    st.button("Today",on_click=select_day,args=(today,))
+    render(''.join(f'<span class="pill" style="background:{v}">{esc(k)}</span>' for k,v in COLORS.items()))
     if view=="Month":
         m=st.session_state.month; a,b,c=st.columns([1,5,1]); a.button("←",on_click=move_month,args=(-1,)); b.subheader(m.strftime("%B %Y")); c.button("→",on_click=move_month,args=(1,))
         for col,label in zip(st.columns(7),["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]): col.caption(label)
@@ -324,10 +355,13 @@ elif page=="Calendar":
                 with col:
                     with st.container(border=True):
                         st.button(str(n)+(" ♡" if d==today else "")+(" •" if d==st.session_state.selected else ""),key="cal"+d.isoformat(),on_click=select_day,args=(d,),use_container_width=True)
-                        for t in for_day(d)[:3]: render(f'<div class="event" style="background:{COLORS.get(t["category"],"#EEE5E2")}">{esc(t["title"])}</div>')
-                        if len(for_day(d))>3: st.caption(f"+{len(for_day(d))-3} more")
+                        slots=''.join(f'<div class="event" style="background:{COLORS.get(t["category"],"#EEE5E2")};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{esc(t["title"])}">{esc("All day" if t.get("all_day") else fmt(t.get("start_time")))} {esc(t["title"])}</div>' for t in for_day(d)[:3])
+                        if len(for_day(d))>3: slots+=f'<small>+{len(for_day(d))-3} more</small>'
+                        render('<div class="monthslots">'+slots+'</div>')
         selected=st.session_state.selected
     else:
+        if view=="Week":
+            a,b=st.columns(2); a.button("Previous week",on_click=move_week,args=(-1,)); b.button("Next week",on_click=move_week,args=(1,))
         selected=st.date_input("Choose a date",value=st.session_state.selected,key="calendar_date_"+view)
         st.session_state.selected=selected
         if view=="Week": week_grid(selected-timedelta(days=selected.weekday()))
@@ -342,7 +376,7 @@ elif page in COLORS:
     else: show_tasks(filtered(records,"category"),"category")
 elif page=="Academic Center":
     st.title("Academic center")
-    t1,t2,t3=st.tabs(["Courses & grades","GPA calculator","Upcoming deadlines"])
+    t1,t2,t3,t4=st.tabs(["Courses & grades","GPA calculator","Upcoming deadlines","Final exam calculator"])
     with t1:
         with st.expander("+ Add a course"):
             with st.form("course_new"):
@@ -363,19 +397,50 @@ elif page=="Academic Center":
                 try: db.table("planner_courses").update(dict(credits=credits,instructor=instructor)).eq("id",cid).execute()
                 except Exception: st.error("Could not update course.")
                 else: refresh("Course updated.")
-            method=st.radio("Grade calculation",["Points-based","Weighted assessments"],horizontal=True,key="method_"+cid)
+            groups=[g for g in grading_groups if g["course_id"]==cid]
+            with st.expander("Syllabus grading categories"):
+                st.caption("Enter each category's percentage weight. Within a category, scores are combined by points.")
+                with st.form("group_add_"+cid):
+                    gn=st.text_input("Category name"); gw=st.number_input("Weight (%)",0.01,100.0,20.0); gs=st.form_submit_button("Add category")
+                if gs:
+                    if not gn.strip(): st.error("Enter a category name.")
+                    else:
+                        try: db.table("planner_grade_categories").insert(dict(course_id=cid,name=gn.strip(),weight=gw)).execute()
+                        except Exception: st.error("Could not save category. Check for duplicates.")
+                        else: refresh("Category saved.")
+                for g in groups:
+                    with st.form("group_"+g["id"]):
+                        w=st.number_input(g["name"]+" weight (%)",0.01,100.0,float(g["weight"])); save_group=st.form_submit_button("Update weight")
+                    if save_group:
+                        try: db.table("planner_grade_categories").update({"weight":w}).eq("id",g["id"]).execute()
+                        except Exception: st.error("Could not update weight.")
+                        else: refresh("Weight updated.")
+                st.caption(f"Total syllabus weight: {sum(float(g['weight']) for g in groups):g}% (should equal 100%).")
+            method=st.radio("Grade calculation",["Points-based","Weighted assessments","Syllabus categories"],horizontal=True,key="method_"+cid)
             if records:
                 if method=="Points-based": pct=100*sum(float(g["earned"]) for g in records)/sum(float(g["possible"]) for g in records)
-                else: pct=100*sum(float(g["weight"])*float(g["earned"])/float(g["possible"]) for g in records)/sum(float(g["weight"]) for g in records)
-                st.metric("Current grade (graded work only)",f"{pct:.2f}%")
-            st.caption("Weighted mode normalizes the weights of graded assessments. Enter actual assessment weights; this is not a category-weighted syllabus calculator.")
+                elif method=="Weighted assessments": pct=100*sum(float(g["weight"])*float(g["earned"])/float(g["possible"]) for g in records)/sum(float(g["weight"]) for g in records)
+                else:
+                    weighted=[]
+                    for group in groups:
+                        rows=[g for g in records if g.get("category_id")==group["id"]]
+                        if rows:
+                            avg=sum(float(g["earned"]) for g in rows)/sum(float(g["possible"]) for g in rows)
+                            weighted.append((avg,float(group["weight"])))
+                            st.caption(f"{group['name']}: {avg:.2%} · weight {group['weight']}%")
+                    pct=100*sum(a*w for a,w in weighted)/sum(w for a,w in weighted) if weighted else None
+                    if any(not g.get("category_id") for g in records): st.warning("Uncategorized assessments are excluded. Edit them to assign a syllabus category.")
+                st.metric("Current grade (graded work only)",f"{pct:.2f}%" if pct is not None else "—")
+            st.caption("Weighted modes normalize graded work only; ungraded categories are not treated as zero.")
             editing=st.selectbox("Assessment to add or edit",[None]+records,format_func=lambda g:g["title"] if g else "New assessment",key="grade_edit_"+cid)
             with st.form("grade_form_"+(editing["id"] if editing else cid)):
-                title=st.text_input("Assessment",value=editing["title"] if editing else ""); a,b,c=st.columns(3); earned=a.number_input("Points earned",min_value=0.0,value=float(editing["earned"]) if editing else 0.0); possible=b.number_input("Points possible",min_value=0.01,value=float(editing["possible"]) if editing else 100.0); weight=c.number_input("Relative weight",min_value=0.01,value=float(editing["weight"]) if editing else 1.0); save=st.form_submit_button("Save assessment")
+                title=st.text_input("Assessment",value=editing["title"] if editing else ""); a,b,c=st.columns(3); earned=a.number_input("Points earned",min_value=0.0,value=float(editing["earned"]) if editing else 0.0); possible=b.number_input("Points possible",min_value=0.01,value=float(editing["possible"]) if editing else 100.0); weight=c.number_input("Relative weight",min_value=0.01,value=float(editing["weight"]) if editing else 1.0)
+                group_ids=[None]+[g["id"] for g in groups]; group_names={g["id"]:g["name"] for g in groups}; old_group=editing.get("category_id") if editing else None
+                group_id=st.selectbox("Syllabus category",group_ids,index=group_ids.index(old_group) if old_group in group_ids else 0,format_func=lambda x:group_names.get(x,"Uncategorized")); save=st.form_submit_button("Save assessment")
             if save:
                 if not title.strip(): st.error("Enter an assessment name.")
                 else:
-                    try: write_rows("planner_grades",dict(id=editing["id"] if editing else str(uuid.uuid4()),course_id=cid,title=title.strip(),earned=earned,possible=possible,weight=weight))
+                    try: write_rows("planner_grades",dict(id=editing["id"] if editing else str(uuid.uuid4()),course_id=cid,title=title.strip(),earned=earned,possible=possible,weight=weight,category_id=group_id))
                     except Exception: st.error("Could not save assessment.")
                     else: refresh("Assessment saved.")
             for g in records:
@@ -403,6 +468,16 @@ elif page=="Academic Center":
                 except Exception: st.error("Some grade points may not have saved. Reload and verify.")
                 else: refresh("GPA grades saved.")
         else: st.info("Add courses first.")
+    with t4:
+        st.subheader("What do I need on my final?")
+        st.caption("Assumes your current grade covers all coursework other than the final exam.")
+        current=st.number_input("Current grade (%)",0.0,200.0,85.0)
+        weight=st.number_input("Final exam weight (%)",0.01,100.0,25.0)
+        target=st.number_input("Target course grade (%)",0.0,100.0,90.0)
+        required=(target-current*(1-weight/100))/(weight/100)
+        st.metric("Required final exam score",f"{max(0,required):.2f}%")
+        if required>100: st.warning("Target exceeds the result possible with a 100% final exam score, absent extra credit.")
+        elif required<=0: st.success("Your target is already secured under these assumptions.")
     with t3:
         deadlines=[t for t in pending if t["category"]=="School" and t.get("type") in ["Assignment","Exam"]]
         for t in deadlines: st.caption(f"{t['title']} · {(day_of(t)-today).days} day(s) until deadline")
@@ -431,7 +506,7 @@ elif page=="Settings":
     st.header("Category colors")
     for k,v in COLORS.items(): render(f'<div class="event" style="background:{v};padding:14px">{esc(k)}</div>')
     st.header("Backups & exports")
-    for label,records in [("Tasks",tasks),("Courses",courses),("Grades",grades)]: st.download_button(f"Download {label.lower()} CSV",pd.DataFrame(records).to_csv(index=False),f"bloom_{label.lower()}.csv","text/csv")
+    for label,records in [("Tasks",tasks),("Courses",courses),("Grades",grades),("Grade categories",grading_groups)]: st.download_button(f"Download {label.lower()} CSV",pd.DataFrame(records).to_csv(index=False),f"bloom_{label.lower()}.csv","text/csv")
     st.download_button("Download calendar (.ics)",calendar_export(pending),"bloom_calendar.ics","text/calendar")
     st.caption("Keep this single-user app private. CSV files are exports, not automatic restore files.")
 st.divider(); st.caption("✿ Bloom Planner · Made for a beautifully organized life ♡")
